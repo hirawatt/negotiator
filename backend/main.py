@@ -1,12 +1,12 @@
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, HTTPException, Body
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 import asyncio
 import json
 import os
 import tempfile
 import subprocess
-from typing import Dict, List
+from typing import Dict, List, Any
 import logging
 from dotenv import load_dotenv
 import google.generativeai as genai
@@ -180,6 +180,16 @@ class ChatResponse(BaseModel):
     success: bool
     error: str = None
 
+class ConversationHelpResponse(BaseModel):
+    transcription: str
+    ai_response: str
+    success: bool
+    error: str | None = None
+
+class DiarizedUtterance(BaseModel):
+    speaker: str
+    text: str
+
 # Whisper transcription function
 async def transcribe_with_whisper(audio_file_path: str) -> str:
     """Transcribe audio using local Whisper.cpp"""
@@ -342,6 +352,139 @@ async def transcribe_audio_endpoint(file: UploadFile = File(...)):
                     logger.warning(f"Could not remove converted temporary audio file {converted_temp_audio_file_path}: {e}")
             else:
                 logger.warning(f"Preserving problematic (converted) audio file for inspection: {converted_temp_audio_file_path}")
+
+@app.post("/conversation-help", response_model=ConversationHelpResponse)
+async def conversation_help_endpoint(file: UploadFile = File(...)):
+    """Accepts a conversation audio file, transcribes it, and gets Gemini assistance."""
+    if not file.filename:
+        return ConversationHelpResponse(transcription="", ai_response="", success=False, error="No file provided.")
+
+    _, ext = os.path.splitext(file.filename)
+    if not ext:
+        ext = ".wav"
+        logger.warning(f"File has no extension, assuming {ext} for temporary storage.")
+
+    original_temp_audio_file_path = None
+    converted_temp_audio_file_path = None
+    transcription_successful = False
+    transcription_text = ""
+    ai_response_text = ""
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as temp_audio_file:
+            content = await file.read()
+            temp_audio_file.write(content)
+            original_temp_audio_file_path = temp_audio_file.name
+        logger.info(f"Original conversation audio file saved temporarily to {original_temp_audio_file_path}")
+
+        converted_temp_audio_file_path = original_temp_audio_file_path + "_16khz_mono.wav"
+        conversion_ok = await convert_audio_to_wav_pcm(original_temp_audio_file_path, converted_temp_audio_file_path)
+
+        if not conversion_ok:
+            logger.error("Audio conversion failed. Cannot proceed with transcription.")
+            return ConversationHelpResponse(transcription="", ai_response="", success=False, error="Audio conversion failed. Please check server logs.")
+
+        logger.info(f"Attempting transcription on converted file: {converted_temp_audio_file_path}")
+        transcription_text = await transcribe_with_whisper(converted_temp_audio_file_path)
+        logger.info(f"Raw transcription output: '{transcription_text}'")
+
+        if transcription_text and transcription_text.strip():
+            transcription_successful = True
+            logger.info(f"Transcription successful with text: '{transcription_text.strip()}'")
+        else:
+            logger.warning("Transcription resulted in empty text.")
+            return ConversationHelpResponse(transcription="", ai_response="", success=False, error="Transcription resulted in empty text or failed silently.")
+
+        # Send transcription to Gemini for assistance
+        if not gemini_model_instance:
+            logger.error("Gemini client is not initialized. Cannot process help request.")
+            return ConversationHelpResponse(transcription=transcription_text, ai_response="", success=False, error="Gemini service not configured on server.")
+        try:
+            ai_response_text = await chat_with_gemini(transcription_text)
+        except Exception as e:
+            logger.error(f"Gemini API error: {e}")
+            return ConversationHelpResponse(transcription=transcription_text, ai_response="", success=False, error=f"Gemini error: {str(e)}")
+
+        return ConversationHelpResponse(transcription=transcription_text, ai_response=ai_response_text, success=True)
+
+    except Exception as e:
+        logger.error(f"Conversation help failed: {e}")
+        return ConversationHelpResponse(transcription="", ai_response="", success=False, error=f"Error: {str(e)}")
+    finally:
+        if original_temp_audio_file_path and os.path.exists(original_temp_audio_file_path):
+            try:
+                os.remove(original_temp_audio_file_path)
+                logger.info(f"Cleaned up original temporary audio file: {original_temp_audio_file_path}")
+            except OSError as e:
+                logger.warning(f"Could not remove original temporary audio file {original_temp_audio_file_path}: {e}")
+        if converted_temp_audio_file_path and os.path.exists(converted_temp_audio_file_path):
+            if transcription_successful:
+                try:
+                    os.remove(converted_temp_audio_file_path)
+                    logger.info(f"Cleaned up converted temporary audio file: {converted_temp_audio_file_path}")
+                except OSError as e:
+                    logger.warning(f"Could not remove converted temporary audio file {converted_temp_audio_file_path}: {e}")
+            else:
+                logger.warning(f"Preserving problematic (converted) audio file for inspection: {converted_temp_audio_file_path}")
+
+@app.post("/transcribe-live-diarized")
+async def transcribe_live_diarized(file: UploadFile = File(...)):
+    """Transcribe uploaded audio and return diarized conversation (mock implementation)."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No file provided.")
+
+    _, ext = os.path.splitext(file.filename)
+    if not ext:
+        ext = ".wav"
+
+    original_temp_audio_file_path = None
+    converted_temp_audio_file_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as temp_audio_file:
+            content = await file.read()
+            temp_audio_file.write(content)
+            original_temp_audio_file_path = temp_audio_file.name
+
+        converted_temp_audio_file_path = original_temp_audio_file_path + "_16khz_mono.wav"
+        conversion_ok = await convert_audio_to_wav_pcm(original_temp_audio_file_path, converted_temp_audio_file_path)
+        if not conversion_ok:
+            return JSONResponse(status_code=500, content={"error": "Audio conversion failed."})
+
+        # --- MOCK DIARIZATION ---
+        # Replace this with real diarization logic (e.g., pyannote, AssemblyAI, etc.)
+        transcription_text = await transcribe_with_whisper(converted_temp_audio_file_path)
+        # For demo: alternate speakers every sentence
+        import re
+        sentences = re.split(r'(?<=[.!?]) +', transcription_text.strip())
+        diarized = []
+        for idx, sent in enumerate(sentences):
+            if sent.strip():
+                diarized.append({
+                    "speaker": f"Speaker {1 + (idx % 2)}",
+                    "text": sent.strip()
+                })
+        return diarized
+    except Exception as e:
+        logger.error(f"Diarized transcription failed: {e}")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+    finally:
+        if original_temp_audio_file_path and os.path.exists(original_temp_audio_file_path):
+            try:
+                os.remove(original_temp_audio_file_path)
+            except OSError:
+                pass
+        if converted_temp_audio_file_path and os.path.exists(converted_temp_audio_file_path):
+            try:
+                os.remove(converted_temp_audio_file_path)
+            except OSError:
+                pass
+
+@app.post("/print-conversation")
+async def print_conversation_endpoint(data: dict = Body(...)):
+    text = data.get("text", "")
+    if text:
+        print("\n===== LIVE FULL CONVERSATION =====\n" + text + "\n===============================\n", flush=True)
+        logger.info(f"Full conversation: {text}")
+    return {"success": True}
 
 # Chat with Gemini
 async def chat_with_gemini(message: str) -> str:

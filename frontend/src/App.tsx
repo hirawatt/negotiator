@@ -21,6 +21,13 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = () => {
   const [isConnected, setIsConnected] = useState(false);
   const [sessionId] = useState(() => uuidv4());
   const [useWebSpeech, setUseWebSpeech] = useState(false);
+  const [conversationTranscript, setConversationTranscript] = useState<string>("");
+  const [geminiResponse, setGeminiResponse] = useState<string>("");
+  const [convHelpLoading, setConvHelpLoading] = useState(false);
+  const [convHelpError, setConvHelpError] = useState<string | null>(null);
+  const [diarizedConversation, setDiarizedConversation] = useState<{speaker: string, text: string}[]>([]);
+  const [diarizationLoading, setDiarizationLoading] = useState(false);
+  const [fullConversationText, setFullConversationText] = useState('');
 
   // Refs
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -28,6 +35,10 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = () => {
   const recognitionRef = useRef<SpeechRecognition | null>(null);
   const websocketRef = useRef<WebSocket | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const isListeningRef = useRef(isListening);
+  useEffect(() => {
+    isListeningRef.current = isListening;
+  }, [isListening]);
 
   // WebSocket connection
   const connectWebSocket = useCallback(() => {
@@ -156,88 +167,120 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = () => {
         } else {
           addMessage('error', data.error || 'Failed to get AI response');
         }
-      } catch (error: any) {
-        const msg = error?.message || 'Unknown network error';
+      } catch {
+        const msg = 'Unknown network error';
         addMessage('error', `Chat API error: ${msg}`);
         addMessage('error', 'Network error occurred');
       }
     }
   };
 
-  // Handle audio recording for Whisper
-  const startAudioRecording = async () => {
+  // Handle audio recording for diarization
+  const startAudioRecordingWithDiarization = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mediaRecorder = new MediaRecorder(stream);
-      
-      mediaRecorder.ondataavailable = (event) => {
-        audioChunksRef.current.push(event.data);
+      mediaRecorderRef.current = mediaRecorder;
+
+      // Helper to start a new chunk
+      const startChunk = () => {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'recording') {
+          mediaRecorderRef.current.start();
+          // Stop after 4 seconds
+          setTimeout(() => {
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+              mediaRecorderRef.current.stop();
+            }
+          }, 4000);
+        }
       };
 
-      mediaRecorder.onstop = async () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/wav' });
-        audioChunksRef.current = [];
-        
-        // Send to backend for Whisper transcription
+      mediaRecorder.ondataavailable = async (event) => {
+        const audioBlob = event.data;
+        // Send to backend for diarized transcription
         const formData = new FormData();
         formData.append('file', audioBlob, 'audio.wav');
-        
+        setDiarizationLoading(true);
         try {
-          const response = await fetch('http://localhost:8000/transcribe', {
+          const response = await fetch('http://localhost:8000/transcribe-live-diarized', {
             method: 'POST',
             body: formData
           });
-          
-          const data = await response.json();
-          console.log('Transcription result:', data);
-          if (data.success && data.text.trim()) {
-            // show the raw transcription
-            addMessage('status', `Transcribed: ${data.text}`);
-            sendToAI(data.text);
-          } else {
-            // any kind of failure
-            const errMsg = data.error || 'Transcription failed';
-            addMessage('error', errMsg);
-            // if whisper truly unavailable, fallback
-            if (data.error?.includes('Whisper unavailable')) {
-              setUseWebSpeech(true);
-              if (initializeWebSpeech()) {
-                setStatus('Switched to Web Speech API');
-              }
+          if (response.ok) {
+            const diarized = await response.json();
+            if (Array.isArray(diarized)) {
+              setDiarizedConversation(prev => {
+                const updated = [...prev, ...diarized];
+                // Update full conversation text
+                const fullText = updated.map(u => u.text).join(' ');
+                setFullConversationText(fullText);
+                // Print in browser console
+                console.log('Live Conversation:', fullText);
+                // Print in terminal via backend
+                fetch('http://localhost:8000/print-conversation', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ text: fullText })
+                });
+                return updated;
+              });
             }
           }
-        } catch (error: any) {
-          // network or unexpected errors
-          const msg = error?.message || 'Unknown error';
-          addMessage('error', `Transcription error: ${msg}`);
-          console.error('Transcription error:', error);
-          setStatus('Transcription failed');
+        } finally {
+          setDiarizationLoading(false);
         }
       };
 
-      mediaRecorderRef.current = mediaRecorder;
-      mediaRecorder.start();
-      
-      // Record in chunks for real-time processing
-      const recordingInterval = setInterval(() => {
-        if (mediaRecorder.state === 'recording') {
-          mediaRecorder.stop();
-          setTimeout(() => {
-            if (isListening) {
-              mediaRecorder.start();
-            }
-          }, 100);
+      mediaRecorder.onstop = () => {
+        // If still listening, start a new chunk
+        if (isListeningRef.current) {
+          startChunk();
+        } else {
+          stream.getTracks().forEach(track => track.stop());
         }
-      }, 3000); // 3-second chunks
+      };
+
+      // Start the first chunk
+      startChunk();
 
       return () => {
-        clearInterval(recordingInterval);
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+          mediaRecorderRef.current.stop();
+        }
         stream.getTracks().forEach(track => track.stop());
       };
-    } catch (error) {
-      console.error('Error accessing microphone:', error);
+    } catch {
       setStatus('Microphone access denied');
       return null;
+    }
+  };
+
+  // Handle conversation audio upload
+  const handleConversationAudioUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setConvHelpLoading(true);
+    setConvHelpError(null);
+    setConversationTranscript("");
+    setGeminiResponse("");
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const response = await fetch('http://localhost:8000/conversation-help', {
+        method: 'POST',
+        body: formData
+      });
+      const data = await response.json();
+      if (data.success) {
+        setConversationTranscript(data.transcription);
+        setGeminiResponse(data.ai_response);
+      } else {
+        setConvHelpError(data.error || 'Failed to process conversation.');
+      }
+    } catch {
+      setConvHelpError('Network error.');
+    } finally {
+      setConvHelpLoading(false);
     }
   };
 
@@ -257,12 +300,13 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = () => {
       // Start listening
       setIsListening(true);
       setMessages([]); // Clear previous messages
+      setDiarizedConversation([]); // Clear previous diarized conversation
       
       if (useWebSpeech && recognitionRef.current) {
         recognitionRef.current.start();
       } else {
-        // Try Whisper first, fall back to Web Speech API
-        const cleanup = await startAudioRecording();
+        // Use diarization-enabled recording
+        const cleanup = await startAudioRecordingWithDiarization();
         if (!cleanup && !useWebSpeech) {
           setUseWebSpeech(true);
           if (initializeWebSpeech()) {
@@ -331,6 +375,66 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = () => {
           {useWebSpeech && (
             <div className="mode-indicator">
               Using Web Speech API (Whisper unavailable)
+            </div>
+          )}
+        </div>
+
+        {/* Live Diarized Conversation Section */}
+        <div className="diarized-conversation-section" style={{ marginBottom: '2rem', padding: '2rem', background: 'rgba(255,255,255,0.08)', borderRadius: 16 }}>
+          <h2 style={{ color: '#fbbf24', marginBottom: 12 }}>Live Conversation (Speaker Separated)</h2>
+          {diarizationLoading && <div style={{ color: '#a5b4fc', marginBottom: 8 }}>Processing audio chunk...</div>}
+          {diarizedConversation.length > 0 ? (
+            <div className="diarized-messages-container">
+              {diarizedConversation.map((utter, idx) => (
+                <div key={idx} className={`message diarized-message speaker${utter.speaker.replace(/\D/g, '')}`}
+                  style={{
+                    background: utter.speaker === 'Speaker 1' ? 'linear-gradient(135deg, #3b82f6, #1d4ed8)' : 'linear-gradient(135deg, #f59e42, #fbbf24)',
+                    color: 'white',
+                    marginBottom: 8,
+                    borderRadius: 12,
+                    padding: 12,
+                    maxWidth: '80%',
+                    alignSelf: utter.speaker === 'Speaker 1' ? 'flex-end' : 'flex-start'
+                  }}
+                >
+                  <strong>{utter.speaker}:</strong> <span>{utter.text}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div style={{ color: '#e5e7eb' }}>No conversation yet. Click Start Listening and speak.</div>
+          )}
+          {/* Full conversation text section */}
+          {fullConversationText && (
+            <div style={{ marginTop: 24, background: 'rgba(255,255,255,0.10)', padding: 16, borderRadius: 12 }}>
+              <h3 style={{ color: '#38bdf8' }}>Full Conversation Text</h3>
+              <pre style={{ whiteSpace: 'pre-wrap', color: '#e0e7ef', fontSize: 16 }}>{fullConversationText}</pre>
+            </div>
+          )}
+        </div>
+
+        {/* Conversation Help Section */}
+        <div className="conversation-help-section" style={{ marginBottom: '2rem', padding: '2rem', background: 'rgba(255,255,255,0.08)', borderRadius: 16 }}>
+          <h2 style={{ color: '#fbbf24', marginBottom: 12 }}>Conversation Help (Transcript & Gemini Response)</h2>
+          <input
+            type="file"
+            accept="audio/*"
+            onChange={handleConversationAudioUpload}
+            disabled={convHelpLoading}
+            style={{ marginBottom: 16 }}
+          />
+          {convHelpLoading && <div style={{ color: '#a5b4fc', marginBottom: 8 }}>Processing audio...</div>}
+          {convHelpError && <div style={{ color: '#ef4444', marginBottom: 8 }}>{convHelpError}</div>}
+          {conversationTranscript && (
+            <div className="conversation-transcript" style={{ marginBottom: 16, background: 'rgba(255,255,255,0.10)', padding: 16, borderRadius: 12 }}>
+              <h3 style={{ color: '#38bdf8' }}>Conversation Transcript</h3>
+              <pre style={{ whiteSpace: 'pre-wrap', color: '#e0e7ef', fontSize: 16 }}>{conversationTranscript}</pre>
+            </div>
+          )}
+          {geminiResponse && (
+            <div className="gemini-response" style={{ background: 'rgba(34,197,94,0.10)', padding: 16, borderRadius: 12 }}>
+              <h3 style={{ color: '#34d399' }}>Gemini's Response</h3>
+              <pre style={{ whiteSpace: 'pre-wrap', color: '#d1fae5', fontSize: 16 }}>{geminiResponse}</pre>
             </div>
           )}
         </div>
