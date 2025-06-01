@@ -10,6 +10,13 @@ interface Message {
   timestamp: number;
 }
 
+interface DiarizedUtterance {
+  speaker: string;
+  text: string;
+  start_time: number;
+  end_time: number;
+}
+
 interface VoiceAssistantProps {}
 
 const VoiceAssistant: React.FC<VoiceAssistantProps> = () => {
@@ -25,7 +32,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = () => {
   const [geminiResponse, setGeminiResponse] = useState<string>("");
   const [convHelpLoading, setConvHelpLoading] = useState(false);
   const [convHelpError, setConvHelpError] = useState<string | null>(null);
-  const [diarizedConversation, setDiarizedConversation] = useState<{speaker: string, text: string}[]>([]);
+  const [diarizedConversation, setDiarizedConversation] = useState<DiarizedUtterance[]>([]);
   const [diarizationLoading, setDiarizationLoading] = useState(false);
   const [fullConversationText, setFullConversationText] = useState('');
 
@@ -337,6 +344,44 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = () => {
     };
   }, [connectWebSocket, initializeWebSpeech]);
 
+  // Format timestamp to MM:SS format
+  const formatTimestamp = (seconds: number): string => {
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    const ms = Math.floor((seconds % 1) * 100);
+    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}.${ms.toString().padStart(2, '0')}`;
+  };
+
+  // Get speaker color based on speaker number
+  const getSpeakerColor = (speaker: string): string => {
+    const speakerNum = speaker.replace(/\D/g, '');
+    switch (speakerNum) {
+      case '1':
+        return 'linear-gradient(135deg, #3b82f6, #1d4ed8)';
+      case '2':
+        return 'linear-gradient(135deg, #f59e42, #fbbf24)';
+      case '3':
+        return 'linear-gradient(135deg, #10b981, #059669)';
+      case '4':
+        return 'linear-gradient(135deg, #8b5cf6, #6d28d9)';
+      default:
+        return 'linear-gradient(135deg, #6b7280, #4b5563)';
+    }
+  };
+
+  // Get speaker alignment
+  const getSpeakerAlignment = (speaker: string): string => {
+    const speakerNum = speaker.replace(/\D/g, '');
+    return speakerNum === '1' ? 'flex-end' : 'flex-start';
+  };
+
+  // Get speaker display name
+  const getSpeakerDisplayName = (speaker: string): string => {
+    if (speaker === 'Unknown') return 'Unknown Speaker';
+    const speakerNum = speaker.replace(/\D/g, '');
+    return `Speaker ${speakerNum}`;
+  };
+
   return (
     <div className="voice-assistant">
       <div className="header">
@@ -384,25 +429,58 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = () => {
           <h2 style={{ color: '#fbbf24', marginBottom: 12 }}>Live Conversation (Speaker Separated)</h2>
           {diarizationLoading && <div style={{ color: '#a5b4fc', marginBottom: 8 }}>Processing audio chunk...</div>}
           {diarizedConversation.length > 0 ? (
-            <div className="diarized-messages-container">
+            <div className="diarized-messages-container" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               {diarizedConversation.map((utter, idx) => (
                 <div key={idx} className={`message diarized-message speaker${utter.speaker.replace(/\D/g, '')}`}
                   style={{
-                    background: utter.speaker === 'Speaker 1' ? 'linear-gradient(135deg, #3b82f6, #1d4ed8)' : 'linear-gradient(135deg, #f59e42, #fbbf24)',
+                    background: getSpeakerColor(utter.speaker),
                     color: 'white',
-                    marginBottom: 8,
                     borderRadius: 12,
                     padding: 12,
                     maxWidth: '80%',
-                    alignSelf: utter.speaker === 'Speaker 1' ? 'flex-end' : 'flex-start'
+                    alignSelf: getSpeakerAlignment(utter.speaker),
+                    position: 'relative',
+                    boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
                   }}
                 >
-                  <strong>{utter.speaker}:</strong> <span>{utter.text}</span>
+                  <div style={{ 
+                    display: 'flex', 
+                    justifyContent: 'space-between', 
+                    alignItems: 'center',
+                    marginBottom: 4,
+                    fontSize: '0.9em',
+                    opacity: 0.9,
+                    borderBottom: '1px solid rgba(255,255,255,0.2)',
+                    paddingBottom: 4
+                  }}>
+                    <strong>{getSpeakerDisplayName(utter.speaker)}</strong>
+                    <span style={{ 
+                      fontSize: '0.85em',
+                      background: 'rgba(0,0,0,0.2)',
+                      padding: '2px 6px',
+                      borderRadius: 4
+                    }}>
+                      {formatTimestamp(utter.start_time)} - {formatTimestamp(utter.end_time)}
+                    </span>
+                  </div>
+                  <div style={{ 
+                    fontSize: '1.1em',
+                    lineHeight: 1.4,
+                    wordBreak: 'break-word'
+                  }}>{utter.text}</div>
                 </div>
               ))}
             </div>
           ) : (
-            <div style={{ color: '#e5e7eb' }}>No conversation yet. Click Start Listening and speak.</div>
+            <div style={{ 
+              color: '#e5e7eb',
+              textAlign: 'center',
+              padding: '2rem',
+              background: 'rgba(255,255,255,0.05)',
+              borderRadius: 8
+            }}>
+              No conversation yet. Click Start Listening and speak.
+            </div>
           )}
           {/* Full conversation text section */}
           {fullConversationText && (

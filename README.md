@@ -1,6 +1,70 @@
 # Real-Time Voice Support Assistant
 
-A full-stack web application that provides real-time voice transcription and AI-powered responses using OpenAI GPT-3.5-Turbo.
+A full-stack web application that provides real-time voice transcription, speaker diarization, and AI-powered responses using Google Gemini and local Whisper.cpp. The app is designed for real-time support, conversation analysis, and AI assistance.
+
+## Key Features (Summarized)
+
+### Real-Time Voice Transcription
+- **Local Whisper.cpp Integration:**
+  - Transcribes audio in real time using a locally hosted Whisper.cpp binary and model.
+  - Falls back to the browser's Web Speech API if Whisper is unavailable.
+- **Continuous Listening:**
+  - Start/stop controls for live voice capture.
+  - Automatic chunking and streaming of audio for low-latency transcription.
+- **Status Indicators:**
+  - Real-time connection and listening status displayed in the UI.
+
+### Speaker Diarization (Who Spoke When)
+- **pyannote.audio Integration:**
+  - Uploaded or live-recorded audio is processed to separate speakers (Speaker 1, 2, etc.).
+  - Diarized conversation is displayed in the frontend with color-coded speaker bubbles.
+- **Live Diarized Conversation:**
+  - Ongoing conversation is shown with speaker labels and full conversation text.
+
+### AI-Powered Chat & Conversation Help
+- **Google Gemini Integration:**
+  - User or diarized conversation text is sent to Gemini for concise, helpful responses.
+  - System prompt ensures responses are clear, conversational, and concise.
+- **Chat via WebSocket or HTTP:**
+  - Real-time chat with the AI assistant using WebSocket for low-latency or HTTP as fallback.
+- **Conversation Help Tool:**
+  - Upload a conversation audio file to receive a full transcript and Gemini's summary/response.
+
+### User Interface (Frontend)
+- **Modern React UI:**
+  - Built with React + TypeScript, styled for clarity and usability.
+  - Live transcript, diarized conversation, and AI responses are shown in separate, scrollable panes.
+- **Error Handling:**
+  - Connection, transcription, and API errors are clearly displayed.
+- **File Uploads:**
+  - Upload audio files for transcription, diarization, and AI analysis.
+
+### Backend (FastAPI)
+- **Endpoints:**
+  - `/transcribe`: Transcribe uploaded audio using Whisper.cpp.
+  - `/transcribe-live-diarized`: Diarize and transcribe live audio chunks.
+  - `/conversation-help`: Upload a conversation for transcript + Gemini response.
+  - `/chat`: Send text to Gemini and get a response.
+  - `/stream/{session_id}`: WebSocket for real-time chat.
+  - `/health`: Health check for model and service status.
+- **Audio Preprocessing:**
+  - Converts audio to 16kHz mono PCM WAV for Whisper compatibility.
+- **Model Download/Management:**
+  - Automatically downloads Whisper model if missing.
+- **CORS & Security:**
+  - Configurable CORS for frontend-backend communication.
+
+### Additional Details
+- **Session Management:**
+  - Each frontend session uses a unique session ID for WebSocket communication.
+- **Extensible:**
+  - Easily add new AI models or diarization pipelines.
+- **Logging:**
+  - Backend logs important events, errors, and model status.
+
+---
+
+For setup, usage, and troubleshooting, see the rest of this README below.
 
 ## Features
 

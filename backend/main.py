@@ -16,6 +16,10 @@ import httpx
 import requests
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import numpy as np
+import soundfile as sf
+from pyannote.audio import Pipeline
+import torch
 
 # Load environment variables
 load_dotenv()
@@ -428,7 +432,7 @@ async def conversation_help_endpoint(file: UploadFile = File(...)):
 
 @app.post("/transcribe-live-diarized")
 async def transcribe_live_diarized(file: UploadFile = File(...)):
-    """Transcribe uploaded audio and return diarized conversation (mock implementation)."""
+    """Transcribe uploaded audio and return diarized conversation using pyannote-audio."""
     if not file.filename:
         raise HTTPException(status_code=400, detail="No file provided.")
 
@@ -449,19 +453,54 @@ async def transcribe_live_diarized(file: UploadFile = File(...)):
         if not conversion_ok:
             return JSONResponse(status_code=500, content={"error": "Audio conversion failed."})
 
-        # --- MOCK DIARIZATION ---
-        # Replace this with real diarization logic (e.g., pyannote, AssemblyAI, etc.)
-        transcription_text = await transcribe_with_whisper(converted_temp_audio_file_path)
-        # For demo: alternate speakers every sentence
-        import re
-        sentences = re.split(r'(?<=[.!?]) +', transcription_text.strip())
+        # Use pyannote-audio for diarization
+        hf_token = os.getenv("HUGGINGFACE_TOKEN")
+        if not hf_token:
+            return JSONResponse(status_code=500, content={"error": "HUGGINGFACE_TOKEN not set in environment."})
+
+        logger.info("Initializing pyannote diarization pipeline...")
+        pipeline = Pipeline.from_pretrained(
+            "pyannote/speaker-diarization-3.1",
+            use_auth_token=hf_token
+        )
+        
+        logger.info("Running diarization on audio file...")
+        diarization = pipeline(converted_temp_audio_file_path)
+
+        # Build a mapping from pyannote speaker labels to Speaker 1, 2, ...
+        unique_speakers = sorted({label for _, _, label in diarization.itertracks(yield_label=True)})
+        speaker_mapping = {label: f"Speaker {i+1}" for i, label in enumerate(unique_speakers)}
+
+        # Read the audio file as numpy array
+        audio_data, sample_rate = sf.read(converted_temp_audio_file_path)
         diarized = []
-        for idx, sent in enumerate(sentences):
-            if sent.strip():
-                diarized.append({
-                    "speaker": f"Speaker {1 + (idx % 2)}",
-                    "text": sent.strip()
-                })
+        for segment, _, speaker in diarization.itertracks(yield_label=True):
+            start_sample = int(segment.start * sample_rate)
+            end_sample = int(segment.end * sample_rate)
+            segment_audio = audio_data[start_sample:end_sample]
+            # Save segment to temp file
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as seg_file:
+                sf.write(seg_file.name, segment_audio, sample_rate)
+                seg_path = seg_file.name
+            # Transcribe segment
+            try:
+                text = await transcribe_with_whisper(seg_path)
+            except Exception as e:
+                logger.error(f"Failed to transcribe segment: {e}")
+                text = "(Transcription failed)"
+            finally:
+                try:
+                    os.remove(seg_path)
+                except Exception:
+                    pass
+            diarized.append({
+                "speaker": speaker_mapping.get(speaker, "Unknown"),
+                "text": text.strip(),
+                "start_time": float(f"{segment.start:.2f}"),
+                "end_time": float(f"{segment.end:.2f}")
+            })
+        logger.info(f"Successfully processed {len(diarized)} diarized segments")
+        logger.info(f"Speaker mapping: {speaker_mapping}")
         return diarized
     except Exception as e:
         logger.error(f"Diarized transcription failed: {e}")
